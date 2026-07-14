@@ -1,0 +1,96 @@
+name: Build and Pre-Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Prepare release metadata
+        id: meta
+        shell: bash
+        run: |
+          DATE_TAG="$(date -u +%Y%m%d)"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          VERSION="${DATE_TAG}-${SHORT_SHA}"
+          echo "date_tag=${DATE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Create dist directory
+        run: mkdir -p dist
+
+      - name: Build release archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          platforms=(
+            "windows amd64 .zip"
+            "windows arm64 .zip"
+            "linux amd64 .tar.gz"
+            "linux arm64 .tar.gz"
+            "darwin amd64 .tar.gz"
+            "darwin arm64 .tar.gz"
+          )
+
+          for platform in "${platforms[@]}"; do
+            read -r GOOS GOARCH EXT <<< "$platform"
+            BIN_NAME="goauthenticator"
+            if [ "$GOOS" = "windows" ]; then
+              BIN_NAME="${BIN_NAME}.exe"
+            fi
+
+            OUT_DIR="dist/goauthenticator_${GOOS}_${GOARCH}"
+            ARCHIVE_BASE="goauthenticator_${{ steps.meta.outputs.version }}_${GOOS}_${GOARCH}"
+
+            rm -rf "$OUT_DIR"
+            mkdir -p "$OUT_DIR"
+
+            GOOS="$GOOS" GOARCH="$GOARCH" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$OUT_DIR/$BIN_NAME" .
+            cp README.md "$OUT_DIR/README.md"
+
+            if [ "$EXT" = ".zip" ]; then
+              (
+                cd dist
+                zip -rq "${ARCHIVE_BASE}.zip" "goauthenticator_${GOOS}_${GOARCH}"
+              )
+            else
+              tar -C dist -czf "dist/${ARCHIVE_BASE}.tar.gz" "goauthenticator_${GOOS}_${GOARCH}"
+            fi
+
+            rm -rf "$OUT_DIR"
+          done
+
+      - name: Create Git tag
+        run: |
+          git tag "${{ steps.meta.outputs.version }}"
+          git push origin "${{ steps.meta.outputs.version }}"
+
+      - name: Create pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.version }}
+          name: ${{ steps.meta.outputs.version }}
+          prerelease: true
+          generate_release_notes: true
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
